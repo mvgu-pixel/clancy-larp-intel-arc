@@ -196,6 +196,15 @@ pub fn run(
     if amd {
         clancy_shader::emit::set_host_amd(true);
     }
+    // `CLANCY_HOST_INTEL=1`: translate as for an Intel card (its workarounds: live quads,
+    // committed-hit guard, typed atomics through tables' views), as the runtime does on one.
+    let intel = std::env::var("CLANCY_HOST_INTEL").ok().is_some_and(|v| {
+        let s = v.trim();
+        s == "1" || s.eq_ignore_ascii_case("on") || s.eq_ignore_ascii_case("true")
+    });
+    if intel {
+        clancy_shader::emit::set_host_intel(true);
+    }
     let dll = validate.then(Validator::default_path).flatten();
     if validate {
         Validator::load(dll.as_deref()).map_err(anyhow::Error::msg)?;

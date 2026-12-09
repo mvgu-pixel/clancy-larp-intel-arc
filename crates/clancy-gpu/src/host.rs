@@ -2792,7 +2792,9 @@ fn create() -> windows::core::Result<Host> {
         if is_intel {
             tracing::info!(
                 committed_guard = std::env::var("CLANCY_INTEL_COMMITTED_GUARD").map_or(true, |v| v.trim() != "0"),
-                "host device: Intel GPU detected (Intel workarounds active: a pixel program's live-quad test asks no lane IsHelperLane, which Arc's shader compiler crashes on in mesh pipelines; a ray query's committed-hit getters are read only on a hit)"
+                table_atomics = std::env::var("CLANCY_INTEL_TABLE_ATOMICS").map_or(true, |v| v.trim() != "0"),
+                lds_fence = std::env::var("CLANCY_INTEL_LDS_FENCE").map_or(true, |v| v.trim() != "0"),
+                "host device: Intel GPU detected (Intel workarounds active: a pixel program's live-quad test asks no lane IsHelperLane, which Arc's shader compiler crashes on in mesh pipelines; a ray query's committed-hit getters are read only on a hit; buffer atomics through tables' integer views are typed; an unsplit console wave's LDS accesses are fenced)"
             );
         }
         if let Some(programs) = clancy_shader::emit::no_live_quads_key() {
@@ -16474,6 +16476,12 @@ impl Host {
         }
         static KIND: OnceLock<Option<Kind>> = OnceLock::new();
         let kind = (*KIND.get_or_init(|| {
+            // Test switch (Intel Arc seam hunt): `CLANCY_CARD_MAPPED=0` keeps every buffer out of
+            // card memory the CPU maps, whatever the host offers.
+            if std::env::var("CLANCY_CARD_MAPPED").is_ok_and(|v| v.trim() == "0") {
+                tracing::info!(supported = false, "card memory the CPU maps: off (CLANCY_CARD_MAPPED=0)");
+                return None;
+            }
             let mut options = D3D12_FEATURE_DATA_D3D12_OPTIONS16::default();
             // SAFETY: a plain query into a struct of its size.
             let asked = unsafe {
@@ -16762,8 +16770,9 @@ impl Host {
                 size_of_val(&options) as u32,
             )
         };
-        if asked.is_err() || !options.GPUUploadHeapSupported.as_bool() {
-            tracing::info!("host buffers: no card memory the CPU maps (GPUUploadHeapSupported off); the buffer is fed by copies");
+        let switched_off = std::env::var("CLANCY_CARD_MAPPED").is_ok_and(|v| v.trim() == "0");
+        if switched_off || asked.is_err() || !options.GPUUploadHeapSupported.as_bool() {
+            tracing::info!(switched_off, "host buffers: no card memory the CPU maps (GPUUploadHeapSupported off, or CLANCY_CARD_MAPPED=0); the buffer is fed by copies");
             return None;
         }
         crate::made::at("card buffer", size);

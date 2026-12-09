@@ -54,6 +54,12 @@ pub const REVISIONS: &[(&str, u32)] = &[
     // Intel: a ray query's committed-hit getters are read only where it committed a hit
     // (`rayquery` `ray_committed`).
     ("intel_committed_on_hit", 1),
+    // Intel: buffer atomics through tables' typed integer views are typed atomics
+    // (`lower::table_atomics`; the light grid's quarter, the exposure histograms).
+    ("intel_table_atomics", 1),
+    // Intel: a group-memory fence before each LDS access of an unsplit console wave
+    // (`lower::lds_wave_fence_on`; the 8x8 shadow checkerboard).
+    ("intel_lds_wave_fence", 1),
 ];
 
 /// Whether this host takes the path of the revision named `name`; one not
@@ -71,6 +77,8 @@ fn takes(name: &str) -> bool {
         "amd_split_joins" => lower::host_is_amd(),
         "intel_quad_live_no_helper" => lower::host_is_intel() && lower::quad_live_on(),
         "intel_committed_on_hit" => lower::intel_committed_guard(),
+        "intel_table_atomics" => lower::table_atomics(),
+        "intel_lds_wave_fence" => lower::lds_wave_fence_on(),
         _ => true,
     }
 }

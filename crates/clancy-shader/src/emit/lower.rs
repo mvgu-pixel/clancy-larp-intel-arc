@@ -2437,6 +2437,37 @@ pub(super) fn intel_committed_guard() -> bool {
     host_is_intel() && intel_switch("CLANCY_INTEL_COMMITTED_GUARD")
 }
 
+/// Intel: a `buffer_atomic_*` through a buffer view bound through a descriptor table is a
+/// typed atomic where the host's table of strides marks the slot's view as one of a 32-bit
+/// integer format, as it already is on every host for a view the program picks from the
+/// heap (`CLANCY_INTEL_TABLE_ATOMICS=0` turns it off). A raw atomic through a typed view is
+/// not defined in D3D12; Intel's Xe2 driver (B580, 32.0.101.9175) bounds it by the view's
+/// element count taken as bytes, so only the first quarter of an `RWBuffer<uint>` is
+/// reached: the tiled lighting's light grid (`5ad3a82b1c3cc63a`) then holds lights for
+/// the left quarter of the screen alone. The host keeps the table's words for every slot
+/// a table's view can be in while this is on (`clancy-gpu` `descriptor/host.rs`).
+/// Ported from larpcity/larp `2d8345d20e` (MaxiMaster3557's cnf-larp-arc-b580
+/// `4222c580`), GPL-3.0-or-later.
+pub fn table_atomics() -> bool {
+    host_is_intel() && intel_switch("CLANCY_INTEL_TABLE_ATOMICS")
+}
+
+/// Intel: a shared-memory fence (`dx.op.barrier` mode 8, group memory with no wait for the
+/// group's threads) before every LDS access of a compute program whose console wave is not
+/// split across host waves (`!split_lds`, a group of 32 threads or fewer included)
+/// (`CLANCY_INTEL_LDS_FENCE=0` turns it off).
+///
+/// A console wave executes its LDS accesses in lockstep, so one lane's `ds_write` is seen
+/// by another lane's later `ds_read` without an `s_barrier`
+/// (`CS_GenerateShadowMasks_Checkerboard_NoHair` hands each 4x8 group's atlas slot to its
+/// lanes that way). In D3D12 that is a data race, which Intel's compiler may reorder across
+/// the SIMD16 halves of a wave of 32: random 8x8 lit and dark shadow tiles, in interiors
+/// and at night, on an Arc B580. Ported from larpcity/larp `b9256fbd56` (MaxiMaster3557's
+/// cnf-larp-arc-b580 `0fbca5ac`, after Darner `d5c0c45` / `40e1af8`), GPL-3.0-or-later.
+pub fn lds_wave_fence_on() -> bool {
+    host_is_intel() && intel_switch("CLANCY_INTEL_LDS_FENCE")
+}
+
 /// `CLANCY_COHERENT_VIEWS` (#1119): `1` on, `0` off; unset, off. On (it
 /// was the default for AMD hosts upstream: a WGP's two CUs have separate
 /// vector caches) it fixes NPC mouths tearing on RDNA, but AMD's shader
@@ -8279,7 +8310,14 @@ impl<'a> Lower<'a> {
             self.lds_counts[usize::from(left)] += 1;
             lds_barrier = !left;
         }
-        if live.is_none() || lds_barrier {
+        let lds_wave_fence = !self.split_lds
+            && self.x.native.stage == HwStage::Cs
+            && self.s.threads.is_some()
+            && self.s.lds_dwords > 0
+            && matches!(inst.fields, Fields::Ds { .. })
+            && !(name.starts_with("ds_swizzle") || name.contains("permute"))
+            && lds_wave_fence_on();
+        if live.is_none() || lds_barrier || lds_wave_fence {
             self.close_span();
         }
         if lds_barrier {
@@ -8289,6 +8327,10 @@ impl<'a> Lower<'a> {
             let mode = self.s.m.i32(MEETING_MODE);
             let void = self.s.t.void;
             self.s.op(self.cur, "barrier", Attr::NoDuplicate, void, 80, &[mode]);
+        } else if lds_wave_fence {
+            // (see [`lds_wave_fence_on`]: the order a console wave keeps between its lanes)
+            let (fence, void) = (self.s.m.i32(8), self.s.t.void);
+            self.s.op(self.cur, "barrier", Attr::NoDuplicate, void, 80, &[fence]);
         }
         if let Some(live) = live {
             // AMD BVH structure builder atomic ordering (VIctory-Belobug-AMD 72e748ea /
@@ -10665,7 +10707,7 @@ impl<'a> Lower<'a> {
     /// current block, without the bits that say more of the view
     /// ([`super::shader::VIEW_STRIDE_BITS`]).
     fn slot_stride(&mut self, src: &Source) -> Result<Option<V>, Why> {
-        let word = self.slot_word(src)?;
+        let word = self.slot_word(src, false)?;
         Ok(word.map(|word| {
             let bits = self.s.m.i32(super::shader::VIEW_STRIDE_BITS);
             self.s.m.bin(self.cur, Bin::And, word, bits)
@@ -10677,7 +10719,7 @@ impl<'a> Lower<'a> {
     /// [`Self::slot_stride`] reads the host's table (`None`: a view the
     /// program does not pick from the heap).
     fn integer_view(&mut self, src: &Source) -> Result<Option<(V, V)>, Why> {
-        let Some(word) = self.slot_word(src)? else {
+        let Some(word) = self.slot_word(src, false)? else {
             return Ok(None);
         };
         let c = self.cur;
@@ -10690,32 +10732,64 @@ impl<'a> Lower<'a> {
         Ok(Some((int, signed)))
     }
 
-    /// The host's dword for the buffer view `src` names, if the program
-    /// picks it from the view heap: its stride and kind
+    /// The host's dword for the buffer view `src` names: its stride and kind
     /// ([`super::shader::SLOT_STRIDES`]), in the current block.
-    fn slot_word(&mut self, src: &Source) -> Result<Option<V>, Why> {
-        let Source::Loaded { load, first } = src else {
-            return Ok(None);
+    ///
+    /// With `tables == false`: only views picked from `ResourceHeap` (for
+    /// structured load/store strides and d16 integer views).
+    /// With `tables == true` (Intel, [`table_atomics`]): also views loaded
+    /// through descriptor tables (`RootType::Table`, phi/select/lane forms;
+    /// `0` when an entry names bytes directly in the heap view), for
+    /// `buffer_atomic_*`'s typed-view dispatch.
+    fn slot_word(&mut self, src: &Source, tables: bool) -> Result<Option<V>, Why> {
+        let index = match src {
+            Source::Built { .. } | Source::Constant(_) => return Ok(None),
+            Source::Loaded { load, first } => {
+                let wanted = self
+                    .scalar
+                    .get(load)
+                    .and_then(|a| self.x.native.layout.get(a.param))
+                    .is_some_and(|p| p.root == RootType::ResourceHeap || (tables && p.root == RootType::Table));
+                if !wanted {
+                    return Ok(None);
+                }
+                let key = (self.cur, *load, *first);
+                if let Some(&v) = self.strides.get(&key) {
+                    return Ok(Some(v));
+                }
+                let index = self.heap_index(*load, *first, false)?;
+                let mut v = self.stride_at(index);
+                if tables && self.through_tables(src, false) {
+                    let (in_heap, _, _) = self.in_heap(index);
+                    let zero = self.s.m.i32(0);
+                    v = self.s.m.select(self.cur, in_heap, zero, v);
+                }
+                self.strides.insert(key, v);
+                return Ok(Some(v));
+            }
+            _ if !tables => return Ok(None),
+            Source::Phi { block, args } => self.descriptor_phi(*block, args, false, 8)?,
+            Source::Select { scc, args } => self.select_index(*scc, args, false)?,
+            Source::Fetched { .. } | Source::Lanes { .. } | Source::LanePhi { .. } => self.lane_heap_index(src, false)?,
         };
-        let heap = self
-            .scalar
-            .get(load)
-            .and_then(|a| self.x.native.layout.get(a.param))
-            .is_some_and(|p| p.root == RootType::ResourceHeap);
-        if !heap {
-            return Ok(None);
+        let mut v = self.stride_at(index);
+        if self.through_tables(src, false) {
+            let (in_heap, _, _) = self.in_heap(index);
+            let zero = self.s.m.i32(0);
+            v = self.s.m.select(self.cur, in_heap, zero, v);
         }
-        let key = (self.cur, *load, *first);
-        if let Some(&v) = self.strides.get(&key) {
-            return Ok(Some(v));
-        }
+        Ok(Some(v))
+    }
+
+    /// The dword of the host's table of element strides and view flags at
+    /// heap slot `index` ([`super::shader::SLOT_STRIDES`]), in the current block.
+    fn stride_at(&mut self, index: V) -> V {
         let c = self.cur;
-        let slot = self.heap_index(*load, *first, false)?;
         // Inside the table whatever the index (lanes that do not run
         // compute one too): a root view has no bounds of its own.
         let last = self.s.m.i32(super::shader::SLOT_STRIDES_COUNT - 1);
         let i32t = self.s.t.i32;
-        let slot = self.s.op(c, "binary.i32", Attr::ReadNone, i32t, 40, &[slot, last]);
+        let slot = self.s.op(c, "binary.i32", Attr::ReadNone, i32t, 40, &[index, last]);
         let two = self.s.m.i32(2);
         let byte = self.s.m.bin(c, Bin::Shl, slot, two);
         let h = self.s.root_srv_handle(super::shader::SLOT_STRIDES);
@@ -10731,9 +10805,7 @@ impl<'a> Lower<'a> {
             &[h, byte, iu, mask, align],
         );
         let f = self.s.m.extract(c, r, 0);
-        let v = self.as_int(f);
-        self.strides.insert(key, v);
-        Ok(Some(v))
+        self.as_int(f)
     }
 
     /// The bytes by which the raw view of the buffer descriptor `src` begins
@@ -14918,15 +14990,46 @@ impl<'a> Lower<'a> {
             // In Descriptor: TypedBuffer"). Through such a view the atomic
             // is a typed one at the element, the byte over 4; through any
             // other it stays raw.
-            let typed_view = match (heap_stride, self.integer_view(src)?) {
-                (Some(stride), Some((int, signed))) => {
-                    let four = self.s.m.i32(4);
-                    let by_four = self.s.m.cmp(c, pred::EQ, stride, four);
-                    let typed = self.s.m.bin(c, Bin::And, int, by_four);
-                    let two = self.s.m.i32(2);
-                    Some((typed, signed, self.s.m.bin(c, Bin::LShr, off, two)))
+            //
+            // With [`table_atomics`] (an Intel card) so is a view bound
+            // through a descriptor table (the light grid of the tiled
+            // lighting, `5ad3a82b1c3cc63a`; the exposure histograms,
+            // `214cae4f6e1ef745`: Intel's Xe2 driver drops what lies past a
+            // quarter of the view through the raw access), by the word of the
+            // host's table at the slot the handle is made from, the host
+            // keeping `SLOT_SHIFTS` 0 for such a view.
+            let typed_view = if !table_atomics() {
+                match (heap_stride, self.integer_view(src)?) {
+                    (Some(stride), Some((int, signed))) => {
+                        let four = self.s.m.i32(4);
+                        let by_four = self.s.m.cmp(c, pred::EQ, stride, four);
+                        let typed = self.s.m.bin(c, Bin::And, int, by_four);
+                        let two = self.s.m.i32(2);
+                        Some((typed, signed, self.s.m.bin(c, Bin::LShr, off, two)))
+                    }
+                    _ => None,
                 }
-                _ => None,
+            } else {
+                match self.slot_word(src, true)? {
+                    Some(word) => {
+                        let c = self.cur;
+                        let zero = self.s.m.i32(0);
+                        let four = self.s.m.i32(4);
+                        let bits = self.s.m.i32(super::shader::VIEW_STRIDE_BITS);
+                        let stride = self.s.m.bin(c, Bin::And, word, bits);
+                        let by_four = self.s.m.cmp(c, pred::EQ, stride, four);
+                        let int_bit = self.s.m.i32(super::shader::VIEW_INTEGER);
+                        let int_masked = self.s.m.bin(c, Bin::And, word, int_bit);
+                        let int = self.s.m.cmp(c, pred::NE, int_masked, zero);
+                        let signed_bit = self.s.m.i32(super::shader::VIEW_SIGNED);
+                        let signed_masked = self.s.m.bin(c, Bin::And, word, signed_bit);
+                        let signed = self.s.m.cmp(c, pred::NE, signed_masked, zero);
+                        let typed = self.s.m.bin(c, Bin::And, int, by_four);
+                        let two = self.s.m.i32(2);
+                        Some((typed, signed, self.s.m.bin(c, Bin::LShr, off, two)))
+                    }
+                    None => None,
+                }
             };
             let at = self.begin_guarded(guard);
             let r = match typed_view {

@@ -28,7 +28,7 @@ it behaves exactly like upstream, and its shader cache is not invalidated.
 |---|---|
 | **Base** | Clancy 1.6.0 (branch [`intel-arc-1.6.0`](../../tree/intel-arc-1.6.0)) |
 | **Tested on** | Intel Arc B580 12 GB, driver 32.0.101.9175, Windows 11 |
-| **State** | Playable with one remaining lighting defect (see [Known issues](#known-issues)). Each fix was confirmed in game on 1.5.3, then carried over to 1.6.0. |
+| **State** | Playable; the lighting is right across the screen. Minor image noise remains (see [Known issues](#known-issues)). Each fix was confirmed in game. |
 
 When it runs on an Intel card, the log (`logs\play.log`) says:
 
@@ -44,6 +44,8 @@ alias pool: members get memory of their own on Intel (CLANCY_ALIAS_SHARE=1 share
 | **Crash while preparing shaders** (`0x887A0020`, `igc-default64.dll`) | Intel's shader compiler (IGC) crashes building a *mesh* pipeline whose pixel program calls `IsHelperLane`. Clancy emits that call to drop dead quad lanes (`Lower::quad_live`); 458 of ~3,400 of the title's pixel programs use it. | On Intel, the live-quad test does not ask `IsHelperLane`. |
 | **GPU hang (TDR, `0x887A0006`) seconds after the world appears** | A ray query's *committed-hit* getters (`CommittedInstanceIndex()` and the like) read on a query that committed nothing. DXR leaves the result undefined; NVIDIA returns garbage, but the Arc waits forever. Found with per-wave progress probes in `Primary_GatherVBuffer_WithFar`: 56 of 64 waves stopped right before that read. | Committed-hit getters are read only on a hit: in the shader translator (`rayquery.rs`, switch `CLANCY_INTEL_COMMITTED_GUARD`) and in the 16 hand-written ray-tracing replacement shaders (`shaders/replace`). |
 | **Multicolour "confetti" on glass, and the whole picture washing out to white** | Render targets that share memory in the title's alias pool: on Intel a target picks up the compression state another one left in the same memory. The automatic exposure then reacts to the garbage. | On Intel, every member of the alias pool gets memory of its own (`CLANCY_ALIAS_SHARE=1` turns sharing back on). |
+| **Lighting only in the left quarter of the screen** (a sharp vertical seam at x = width/4) | The tiled lighting's light grid (40 × 23 tiles, x-tile outermost) is built by a pixel program (`5ad3a82b1c3cc63a`) with buffer atomics. The translation sent them through a *raw* handle while the title's view is a *typed* `R32_UINT` one; Intel's Xe2 driver bounds that raw access by the view's element count taken as bytes, so every atomic past the first quarter of the 1.5 MB grid was dropped. | On Intel, a buffer atomic through a table's 32-bit integer view is a typed atomic (`CLANCY_INTEL_TABLE_ATOMICS`). Ported from [larpcity/larp](https://github.com/larpcity/larp) `2d8345d20e` (MaxiMaster3557's cnf-larp-arc-b580 `4222c580`). |
+| **8×8 dark and coloured checkerboard blocks** in shadows, interiors and at night | A console wave runs its group-memory (LDS) accesses in lockstep, so one lane reads what another just wrote with no barrier. In D3D12 that is a race, and Intel's compiler reorders it across the two SIMD16 halves of a wave (`CS_GenerateShadowMasks_Checkerboard_NoHair`). | On Intel, a group-memory fence before each LDS access of a compute program whose console wave runs as one host wave (`CLANCY_INTEL_LDS_FENCE`). Ported from larpcity/larp `b9256fbd56` (MaxiMaster3557's cnf-larp-arc-b580 `0fbca5ac`). |
 
 ### Diagnostics added along the way
 
@@ -61,12 +63,8 @@ These do nothing unless asked for, and help to investigate the remaining issues:
 
 ## Known issues
 
-- **Lighting seam at a quarter of the width.** Only on Arc: some lighting
-  (street lamps, bounce light) shows only in the left quarter of the picture,
-  which can look over-lit or show coloured blocks, with a sharp vertical edge
-  at x = width/4. Traced so far to the per-tile light lists made by program
-  `bad01f53f53248e5`, which hold data only for tiles x < 40 of 160. Being
-  investigated.
+- **Some image noise remains:** grainy or sparkling silhouettes (skin and
+  finger edges) and coloured fringes on bright edges. Being investigated.
 - **More video memory.** Giving every alias-pool member its own memory costs
   VRAM. Fine on the 12 GB B580; cards with less memory may run short.
 - **The launcher's updater installs upstream Clancy.** An update from the
@@ -114,6 +112,8 @@ fork changes.
 | Variable | Default on Intel | Effect |
 |---|---|---|
 | `CLANCY_INTEL_COMMITTED_GUARD=0` | on | Reads committed-hit getters unguarded again (translated shaders only; re-translates). |
+| `CLANCY_INTEL_TABLE_ATOMICS=0` | on | Buffer atomics through tables' typed views go raw again (brings the quarter-width seam back; re-translates). |
+| `CLANCY_INTEL_LDS_FENCE=0` | on | No group-memory fence before unsplit waves' LDS accesses (brings the 8×8 checkerboard back; re-translates). One larp tester saw page faults with the fence on together with FSR: this is the way back if that happens. |
 | `CLANCY_ALIAS_SHARE=1` | apart | Alias-pool members share memory again. |
 | `CLANCY_D3D12_DRED=1` | off | Device Removed Extended Data, with named commands. |
 | `CLANCY_CAPTURE=<folder>` / `CLANCY_CAPTURE_AFTER=<hashes>` | off | Frame capture (F7), strips and snapshots. |
@@ -153,13 +153,21 @@ para a 1.6.0.
   tracing substituídos.
 - **"Confete" colorido nos vidros e imagem estourando para branco:** na Intel,
   as texturas que dividiam memória passam a ter memória própria.
+- **Iluminação só no quarto esquerdo da tela (emenda vertical a 1/4 da
+  largura):** a grade de luzes por tile era montada com operações atômicas por
+  um acesso raw sobre uma view tipada, e o driver da Arc descartava tudo depois
+  de 1/4 do buffer. Na Intel esses atômicos agora são tipados. Portado do
+  [larpcity/larp](https://github.com/larpcity/larp) (trabalho original de
+  MaxiMaster3557).
+- **Blocos quadriculados 8×8 escuros e coloridos** em sombras, interiores e à
+  noite: corrida de dados na memória compartilhada do grupo (LDS), reordenada
+  pelo compilador da Intel. Na Intel há agora uma barreira de memória antes
+  desses acessos. Também portado do larpcity/larp (MaxiMaster3557).
 
 ### Problemas conhecidos
 
-- **Emenda na iluminação a 1/4 da largura (só na Arc):** parte da luz (postes,
-  luz rebatida) aparece só no quarto esquerdo da tela. A causa está nas listas
-  de luz por bloco do programa `bad01f53f53248e5`, que só cobrem os blocos com
-  x < 40 de 160. Ainda em investigação.
+- **Ainda há algum ruído na imagem:** contornos granulados ou faiscando (pele,
+  dedos) e franjas coloridas em bordas claras. Em investigação.
 - **Usa mais memória de vídeo** (cada textura com memória própria). Na B580
   de 12 GB está ok.
 - **A atualização automática do launcher instala o Clancy oficial** e apaga
