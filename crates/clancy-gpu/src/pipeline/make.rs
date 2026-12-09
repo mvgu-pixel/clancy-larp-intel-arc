@@ -299,7 +299,14 @@ impl Pending {
             let _ = self.made.set(made);
         } else {
             RELEASED.fetch_add(1, Ordering::Relaxed);
-            drop(made);
+            // On an Intel card the pipeline nobody took goes once the submissions running now
+            // have finished (larpcity/larp `04296055bf`, MaxiMaster3557's cnf-larp-arc-b580
+            // `ed0a635e`); on every other host here, as before.
+            if clancy_shader::emit::host_is_intel_now() {
+                crate::host::retire(made);
+            } else {
+                drop(made);
+            }
         }
         {
             let (lock, done) = &DONE;
