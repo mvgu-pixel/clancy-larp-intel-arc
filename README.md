@@ -98,8 +98,8 @@ These do nothing unless asked for, and help to investigate the remaining issues:
 1. Install the **official Clancy 1.6.0** from the
    [upstream releases](https://github.com/ka1qux/clancy-larp/releases/tag/v1.6.0)
    and follow its guide ([README.upstream.md](README.upstream.md#install-and-play)).
-2. Close the game and the launcher. Back up `bin\clancy.exe` and `bin\shader-replace\`.
-3. Download `Clancy-1.6.0-intel-arc.zip` from this fork's
+2. Close the game and the launcher. Back up `Clancy Launcher.exe`, `bin\clancy.exe` and `bin\shader-replace\`.
+3. Download `Clancy-1.6.0-intel-arc.2.zip` from this fork's
    [releases](../../releases) and extract it **over** the Clancy folder,
    replacing the files.
 4. Start the game from the launcher as usual. The first start translates the
@@ -202,8 +202,8 @@ prepara os pipelines.
 
 1. Instale o **Clancy 1.6.0 oficial** ([release](https://github.com/ka1qux/clancy-larp/releases/tag/v1.6.0),
    [guia em português](README.pt-BR.md)).
-2. Feche o jogo e o launcher. Faça backup de `bin\clancy.exe` e `bin\shader-replace\`.
-3. Baixe `Clancy-1.6.0-intel-arc.zip` nas [releases](../../releases) deste fork
+2. Feche o jogo e o launcher. Faça backup de `Clancy Launcher.exe`, `bin\clancy.exe` e `bin\shader-replace\`.
+3. Baixe `Clancy-1.6.0-intel-arc.2.zip` nas [releases](../../releases) deste fork
    e extraia **por cima** da pasta do Clancy, substituindo os arquivos.
 4. Abra o jogo pelo launcher normalmente.
 
