@@ -335,6 +335,10 @@ struct Exec {
     full: bool,
     copies: Vec<TexCopy>,
     consts: Vec<ConstRange>,
+    /// The texture views its tables name, as the title described them and
+    /// as the host makes them (format as the host has it, and the resource
+    /// a placed view is of), one line each.
+    views: Vec<String>,
 }
 
 #[derive(Default)]
@@ -592,6 +596,46 @@ fn texture_of(view: &View) -> Option<(usize, bool)> {
     }
 }
 
+/// One line for the index: a texture view a table names, its description as
+/// the title gave it (words, format as the host has it) and the host
+/// texture's description (Intel Arc: which view a program's GetDimensions and
+/// loads answer from).
+fn view_line(place: &str, view: &View, resource: usize, tex: &crate::resource::HostTexture) -> String {
+    let words = |w: &[u32]| w.iter().map(|x| format!("{x:#x}")).collect::<Vec<_>>().join(",");
+    let title = match view {
+        View::Shader(r, desc) => format!(
+            "shader of {r:#x} desc {}",
+            desc.map_or("- (the resource's own)".to_owned(), |d| format!(
+                "[{}] host format {}",
+                words(&d),
+                crate::resource::pc_format(d[0])
+            ))
+        ),
+        View::Unordered(r, counter, desc) => format!(
+            "unordered of {r:#x} counter {counter:#x} desc {}",
+            desc.map_or("- (the resource's own)".to_owned(), |d| format!(
+                "[{}] host format {}",
+                words(&d),
+                crate::resource::pc_format(d[0])
+            ))
+        ),
+        View::Placed(uav, res, desc) => format!(
+            "placed (unordered {uav}) resource [{}] view [{}] host format {}",
+            words(res),
+            words(desc),
+            crate::resource::pc_format(desc[0])
+        ),
+        other => format!("{other:?}"),
+    };
+    let placed = crate::descriptor::host::placed_texture(view).map(|p| format!(" placed-as {p:?}")).unwrap_or_default();
+    // SAFETY: a description read of a live resource.
+    let d = unsafe { tex.texture.GetDesc() };
+    format!(
+        "{place} resource {resource:#x} {title}{placed}; host texture dim {} {}x{}x{} mips {} format {} layout {} flags {:#x}",
+        d.Dimension.0, d.Width, d.Height, d.DepthOrArraySize, d.MipLevels, d.Format.0, d.Layout.0, d.Flags.0
+    )
+}
+
 /// The host texture a use of title texture `resource` reaches: the colour
 /// twin for unordered access to a depth texture.
 fn host_texture(resource: usize, uav: bool) -> Option<Arc<crate::resource::HostTexture>> {
@@ -653,6 +697,7 @@ pub(crate) fn before(
         full,
         copies: Vec::new(),
         consts: Vec::new(),
+        views: Vec::new(),
     };
     let mut outputs = Vec::new();
     if full {
@@ -668,6 +713,19 @@ pub(crate) fn before(
                 let place = format!("{} t{}+{} cbv", n.stage, n.slot, n.entry);
                 constants(list, c, &mut exec, place, address, size, &mut waited);
             }
+            let buffer_view = match &n.view {
+                View::Placed(false, resource, _) => resource[0] == 1,
+                View::Shader(r, Some(_)) => crate::resource::buffer_bytes(*r as This).is_some(),
+                _ => false,
+            };
+            if buffer_view
+                && let Some((address, len)) = crate::descriptor::host::buffer_range(&n.view)
+                && !seen.contains(&(address, len as u32))
+            {
+                seen.push((address, len as u32));
+                let place = format!("{} t{}+{} placed-srv", n.stage, n.slot, n.entry);
+                placed_bytes(list, c, &mut exec, place, address, len, &mut waited);
+            }
         }
         if waited {
             // The copies' reads done before the execution may write the bytes.
@@ -682,6 +740,7 @@ pub(crate) fn before(
                 let Some((resource, uav)) = texture_of(&n.view) else { continue };
                 let Some(tex) = host_texture(resource, uav) else { continue };
                 let place = format!("{} t{}+{} {}", n.stage, n.slot, n.entry, if uav { "uav" } else { "srv" });
+                exec.views.push(view_line(&place, &n.view, resource, &tex));
                 if !named_twice(&inputs, &tex) {
                     inputs.push((tex.clone(), place.clone(), resource));
                 }
@@ -743,6 +802,7 @@ pub(crate) fn clear(list: &HostList, resource: usize, what: impl FnOnce() -> Str
         full: true,
         copies: Vec::new(),
         consts: Vec::new(),
+        views: Vec::new(),
     };
     let mut pending = lock(&PENDING);
     let execs = pending.get_or_insert_with(HashMap::new).entry(list_id).or_default();
@@ -999,6 +1059,57 @@ fn constants(list: &HostList, c: &Config, exec: &mut Exec, place: String, addres
         Err(_) => add(at::CARD_NONE, 1),
     }
     exec.consts.push(ConstRange { place, address, size: kept, view: size, bind, submit: None, card });
+}
+
+/// The most bytes of one placed buffer view kept ([`placed_bytes`]).
+const PLACED_MAX: u64 = 1 << 20;
+
+/// A table's placed shader view of a buffer, `len` bytes of title memory at
+/// `address` (Intel Arc seam hunt): the title's bytes now and at the
+/// submission, and the host copy's bytes as the execution reads them (a
+/// copy on the list from the buffer its host view is made on). Kept as a
+/// constants range, so the index's `constants` line and files name them.
+fn placed_bytes(list: &HostList, c: &Config, exec: &mut Exec, place: String, address: u64, len: u64, waited: &mut bool) {
+    let fits = with_alloc(|a| {
+        frame_turn(a, exec.record_frame);
+        if a.consts >= c.consts {
+            return false;
+        }
+        a.consts += 1;
+        true
+    });
+    if !fits {
+        add(at::CONSTS_CAP, 1);
+        return;
+    }
+    let kept = len.min(PLACED_MAX) as u32;
+    let mut bind = vec![0u8; kept as usize];
+    if !crate::host::read_title(address as *const u8, &mut bind) {
+        bind.clear();
+    }
+    let k = exec.consts.len();
+    let card = card_placed(list, exec, k, address, kept, waited);
+    exec.consts.push(ConstRange { place, address, size: kept, view: len.min(u64::from(u32::MAX)) as u32, bind, submit: None, card });
+}
+
+fn card_placed(list: &HostList, exec: &Exec, k: usize, address: u64, len: u32, waited: &mut bool) -> Result<Dest, &'static str> {
+    if len == 0 {
+        return Err("no bytes");
+    }
+    let shadow = crate::descriptor::host::find_in_list(address, u64::from(len)).ok_or("no host copy holds them")?;
+    let offset = shadow.offset_in(address).ok_or("not in the host copy's buffer")?;
+    if shadow.left(address) < u64::from(len) {
+        return Err("past the host copy's buffer");
+    }
+    let tail = format!("e{}-c{k}-card.bin", exec.id);
+    let (into, at, dest) = with_alloc(|a| alloc(a, u64::from(len), exec.record_frame, tail, None))?;
+    if !*waited {
+        crate::barriers::wait(list, crate::barriers::Wait::Dump);
+        *waited = true;
+    }
+    // SAFETY: an open list; both buffers are live and the ranges inside them.
+    unsafe { list.list.CopyBufferRegion(&into, at, &shadow.buffer, offset, u64::from(len)) };
+    Ok(dest)
 }
 
 fn card_constants(list: &HostList, exec: &Exec, k: usize, address: u64, len: u32, waited: &mut bool) -> Result<Dest, &'static str> {
@@ -1671,6 +1782,9 @@ fn index_text(frames: &[Frame], kind: &str, why: &str, valid: Option<&dyn Fn(u64
                     c.rows,
                     c.state,
                 );
+            }
+            for v in &e.views {
+                let _ = writeln!(t, "  view {v}");
             }
             for (k, c) in e.consts.iter().enumerate() {
                 let card = match &c.card {
