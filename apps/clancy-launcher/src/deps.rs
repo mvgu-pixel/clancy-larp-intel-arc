@@ -7,8 +7,9 @@
 //! - `bin\fsr\`: AMD FidelityFX SDK v2.4.0's loader, upscaler and frame generation (AMD's
 //!   GitHub, `signedbin`);
 //! - `bin\dlss\`: NVIDIA DLSS v310.9.16 (NVIDIA's GitHub), on a PC with an NVIDIA card;
-//! - `bin\xess\`: Intel XeSS frame generation and XeLL from the XeSS SDK v3.0.2 (Intel's GitHub
-//!   release; the whole package, 73 MB, of which two DLLs and Intel's license are kept), when asked.
+//! - `bin\xess\`: Intel XeSS Super Resolution, frame generation and XeLL from the XeSS SDK v3.0.2
+//!   (Intel's GitHub release; the whole package, 73 MB, of which three DLLs and Intel's license
+//!   are kept), when asked.
 //!
 //! A file already in place with the right SHA-256 is kept; nothing half-written is left.
 
@@ -38,9 +39,11 @@ const DLSS_FILES: [(&str, &str); 2] = [
 
 const XESS_URL: &str = "https://github.com/intel/xess/releases/download/v3.0.2/XeSS_SDK_3.0.2.zip";
 const XESS_SHA: &str = "88B8A373F30E33F3558A77A93E634F11B8132FC3047EA1A8EDEEAD32B8471990";
-const XESS_FILES: [(&str, &str); 2] = [
+const XESS_FILES: [(&str, &str); 3] = [
     ("libxess_fg.dll", "EC5E0C65E075570C6EDE72618BB666D0BE0C2E10B2EA9762C0FE8CB8E375AB27"),
     ("libxell.dll", "D2030DCD694FDA8F2EC7E044B13E6DB8F0B56D4BA9113A5EFAD334E3F3DED8C7"),
+    // XeSS Super Resolution (the upscaler, `clancy_gpu::xess`).
+    ("libxess.dll", "251659DD84A3E84DE67C886A4186E01F3ECA49B00641906FE38BB6B807E5D5B7"),
 ];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

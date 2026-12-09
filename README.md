@@ -48,6 +48,18 @@ alias pool: members get memory of their own on Intel (CLANCY_ALIAS_SHARE=1 share
 | **8×8 dark and coloured checkerboard blocks** in shadows, interiors and at night | A console wave runs its group-memory (LDS) accesses in lockstep, so one lane reads what another just wrote with no barrier. In D3D12 that is a race, and Intel's compiler reorders it across the two SIMD16 halves of a wave (`CS_GenerateShadowMasks_Checkerboard_NoHair`). | On Intel, a group-memory fence before each LDS access of a compute program whose console wave runs as one host wave (`CLANCY_INTEL_LDS_FENCE`). Ported from larpcity/larp `b9256fbd56` (MaxiMaster3557's cnf-larp-arc-b580 `0fbca5ac`). |
 | **Picture washing out to white after a scene cut** (larp #1156) | The title clears the auto-exposure histograms and sums into them in two dispatches with no barrier between; on an Arc they can overlap and the exposure runs away. | On Intel, barriers of the layer's own before the two exposure dispatches (`CLANCY_INTEL_EXPOSURE_WAIT`). Ported from larpcity/larp `cbbd4f1967` (emil-011) and `8c870864e4` (MaxiMaster3557). Preventive here: not yet seen on 1.6.0 with the other fixes. |
 
+### Intel XeSS upscaling (new)
+
+Besides DLSS, FSR and DittoSR, the title's upscaler can be answered by
+**Intel XeSS Super Resolution** (on Arc it runs on the XMX units; FSR 4 does
+not run on Arc). In the launcher: **Get** the Intel XeSS set (Game tab, 73 MB,
+Intel's signed DLLs, SHA-256 checked; it now keeps `libxess.dll` too), then
+pick **Intel XeSS Quality / Balanced / Performance / native** as the upscaler.
+Or set `upscaler = xess` in the game's `settings.ini` / `CLANCY_UPSCALER=xess`,
+with `libxess.dll` in `bin\xess\`. The first frame with XeSS pauses about 3 s
+while it builds its pipelines. XeSS frame generation (`CLANCY_XESS_FG`) takes
+its inputs from it as from the other upscalers.
+
 ### Diagnostics added along the way
 
 These do nothing unless asked for, and help to investigate the remaining issues:
@@ -165,6 +177,14 @@ para a 1.6.0.
   noite: corrida de dados na memória compartilhada do grupo (LDS), reordenada
   pelo compilador da Intel. Na Intel há agora uma barreira de memória antes
   desses acessos. Também portado do larpcity/larp (MaxiMaster3557).
+
+### Upscaling Intel XeSS (novo)
+
+Além de DLSS, FSR e DittoSR, o upscaler do jogo pode ser o **Intel XeSS**
+(na Arc ele usa as unidades XMX). No launcher, baixe o conjunto Intel XeSS
+(aba Jogo) e escolha **Intel XeSS Qualidade / Equilibrado / Desempenho /
+nativo** como upscaler. O primeiro quadro com XeSS pausa uns 3 s enquanto ele
+prepara os pipelines.
 
 ### Problemas conhecidos
 

@@ -623,6 +623,13 @@ impl App {
                     let key = format!("v_fsr_{m}");
                     v.push((format!("fsr {m}"), self.t(&key).to_owned()));
                 }
+                // Intel XeSS, once its DLL is fetched (the XeSS set: Game, status).
+                if play::has_xess_sr(self.root.layer.as_ref()) {
+                    for m in ["native", "quality", "balanced", "performance"] {
+                        let key = format!("v_xess_{m}");
+                        v.push((format!("xess {m}"), self.t(&key).to_owned()));
+                    }
+                }
                 v.push(("game taa".into(), t("v_game_taa")));
                 v
             }

@@ -7,7 +7,7 @@ pub enum Lang {
     Pt,
 }
 
-static EN: [(&str, &str); 220] = [
+static EN: [(&str, &str); 224] = [
     ("agility_missing", "missing (required)"),
     ("all_pipes", "Make every known pipeline at the start"),
     ("all_pipes_note", "Fewer hitches; a slower start and more memory"),
@@ -154,7 +154,7 @@ static EN: [(&str, &str); 220] = [
     ("st_fsr", "AMD FidelityFX (FSR), optional"),
     ("st_game", "Game folder"),
     ("st_layer", "Layer (clancy.exe)"),
-    ("st_xess", "Intel XeSS frame generation, optional"),
+    ("st_xess", "Intel XeSS upscaler and frame generation, optional"),
     ("subtitle", "Xbox Series compatibility layer for Windows (Direct3D 12)"),
     ("t_cache", "Shader cache"),
     ("t_cache_note", "Clear it only after an update that breaks it"),
@@ -223,14 +223,18 @@ static EN: [(&str, &str); 220] = [
     ("v_sharp_default", "FSR default"),
     ("v_windowed", "Windowed"),
     ("v_xbox", "Xbox (the game's own)"),
+    ("v_xess_balanced", "Intel XeSS Balanced (58%)"),
+    ("v_xess_native", "Intel XeSS native (anti-aliasing only)"),
+    ("v_xess_performance", "Intel XeSS Performance (50%)"),
+    ("v_xess_quality", "Intel XeSS Quality (67%)"),
     ("wait", "Pipeline wait per frame"),
     ("wait_note", "A new pipeline may show a frame late"),
     ("window", "Window mode"),
     ("window_note", "Alt+Enter switches while playing"),
-    ("xess_missing", "not there: Get it (73 MB) for the Intel XeSS frame generation choices"),
+    ("xess_missing", "not there: Get it (73 MB) for the Intel XeSS upscaler and frame generation choices"),
 ];
 
-static PT: [(&str, &str); 220] = [
+static PT: [(&str, &str); 224] = [
     ("agility_missing", "faltando (obrigatório)"),
     ("all_pipes", "Criar todos os pipelines conhecidos na abertura"),
     ("all_pipes_note", "Menos engasgos; abre mais devagar e usa mais memória"),
@@ -377,7 +381,7 @@ static PT: [(&str, &str); 220] = [
     ("st_fsr", "AMD FidelityFX (FSR), opcional"),
     ("st_game", "Pasta do jogo"),
     ("st_layer", "Camada (clancy.exe)"),
-    ("st_xess", "Geração de quadros Intel XeSS, opcional"),
+    ("st_xess", "Upscaler e geração de quadros Intel XeSS, opcional"),
     ("subtitle", "Camada de compatibilidade Xbox Series para Windows (Direct3D 12)"),
     ("t_cache", "Cache de shaders"),
     ("t_cache_note", "Limpe só depois de uma atualização que o quebre"),
@@ -446,11 +450,15 @@ static PT: [(&str, &str); 220] = [
     ("v_sharp_default", "Padrão do FSR"),
     ("v_windowed", "Em janela"),
     ("v_xbox", "Xbox (os do próprio jogo)"),
+    ("v_xess_balanced", "Intel XeSS Equilibrado (58%)"),
+    ("v_xess_native", "Intel XeSS nativo (só antialiasing)"),
+    ("v_xess_performance", "Intel XeSS Desempenho (50%)"),
+    ("v_xess_quality", "Intel XeSS Qualidade (67%)"),
     ("wait", "Espera por pipeline por frame"),
     ("wait_note", "Um pipeline novo pode aparecer um frame depois"),
     ("window", "Modo de janela"),
     ("window_note", "Alt+Enter alterna durante o jogo"),
-    ("xess_missing", "ausente: Baixar (73 MB) para as opções de geração de quadros Intel XeSS"),
+    ("xess_missing", "ausente: Baixar (73 MB) para as opções de upscaler e geração de quadros Intel XeSS"),
 ];
 
 /// The text of `key` in `lang` (the key itself where it has none, so that a missing one shows).

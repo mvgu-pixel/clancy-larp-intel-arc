@@ -18,6 +18,11 @@ pub fn has_xess(layer: Option<&Layer>) -> bool {
     layer.is_some_and(|l| l.bin.join("xess").join("libxess_fg.dll").is_file() && l.bin.join("xess").join("libxell.dll").is_file())
 }
 
+/// Intel's XeSS Super Resolution (the upscaler) is there: `libxess.dll` in `bin\xess\`.
+pub fn has_xess_sr(layer: Option<&Layer>) -> bool {
+    layer.is_some_and(|l| l.bin.join("xess").join("libxess.dll").is_file())
+}
+
 /// Intel's frame generation's multiplier for a choice of the picker (`xess 2x` to `4x`).
 fn xess_factor(choice: &str) -> Option<&'static str> {
     match choice {
@@ -82,14 +87,25 @@ pub fn menu_choices(s: &Settings, layer: Option<&Layer>) -> (Values, Values) {
     file.push(("language", if s.get("language") == "auto" { "default".into() } else { s.get("language").into() }));
     file.push(("resolution", s.get("resolution").into()));
     file.push(("frame_rate", s.get("frame_rate").into()));
-    // A DLSS choice with no DLSS here (the DLL not fetched, or another card now): the same mode by FSR.
+    // A DLSS or XeSS choice with its DLL not here (not fetched, or another card now): the same
+    // mode by FSR.
     let mut up = s.get("upscaler").to_owned();
     if let Some(mode) = mode_of(&up, "dlss ")
         && !has_dlss(layer)
     {
         up = format!("fsr {mode}");
     }
-    if let Some(mode) = mode_of(&up, "dlss ") {
+    if let Some(mode) = mode_of(&up, "xess ")
+        && !has_xess_sr(layer)
+    {
+        up = format!("fsr {mode}");
+    }
+    if let Some(mode) = mode_of(&up, "xess ") {
+        file.push(("upscaler", "xess".into()));
+        file.push(("upscaler_mode", mode.into()));
+        file.push(("upscaler_sharpening", s.get("sharpening").into()));
+        frame_generation(&mut file, s.get("frame_generation"));
+    } else if let Some(mode) = mode_of(&up, "dlss ") {
         file.push(("upscaler", "dlss".into()));
         file.push(("upscaler_mode", mode.into()));
         file.push(("upscaler_sharpening", s.get("sharpening").into()));
@@ -178,6 +194,9 @@ pub fn environment(s: &Settings, layer: &Layer, files_written: bool, stamp: &str
         && has_xess(Some(layer))
     {
         set(&mut e, "CLANCY_XESS_FG", factor.into());
+        set(&mut e, "CLANCY_XESS_PATH", bin.join("xess").display().to_string());
+    } else if has_xess_sr(Some(layer)) {
+        // XeSS Super Resolution looks for `libxess.dll` there (`clancy_gpu::xess`).
         set(&mut e, "CLANCY_XESS_PATH", bin.join("xess").display().to_string());
     }
     if has_fsr(Some(layer)) {
