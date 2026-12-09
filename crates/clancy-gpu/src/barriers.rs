@@ -1036,6 +1036,60 @@ pub(crate) fn wait(list: &HostList, wait: Wait) {
     record(&list.list7, &[wait.global()], &[]);
 }
 
+/// The title's compute program that sums the auto-exposure histograms: 15 groups adding
+/// with atomics into two 1024-byte buffers (256 bins each).
+pub(crate) const EXPOSURE_SUMS: &str = "214cae4f6e1ef745";
+
+/// The title's compute program that meters the exposure from the histograms' sums.
+pub(crate) const EXPOSURE_METERS: &str = "e622b718b6d9b057";
+
+/// The wait ahead of a dispatch of [`EXPOSURE_SUMS`]: compute work that stores through
+/// unordered access is done before compute work that reads or stores through it starts
+/// (the program dispatched right before it, `d511f57ab09c0a90`, clears the same two
+/// buffers with no barrier between them).
+const EXPOSURE_WAIT: Global = Global {
+    sync: [SYNC_COMPUTE_SHADING, SYNC_COMPUTE_SHADING],
+    access: [ACCESS_UNORDERED_ACCESS, ACCESS_UNORDERED_ACCESS],
+};
+
+/// The wait ahead of a dispatch of [`EXPOSURE_SUMS`] or [`EXPOSURE_METERS`]: everything
+/// recorded before is done, and what it stored is seen, before compute work starts. The
+/// title's own barrier there names shader-resource access before it, which does not wait for
+/// the stores through unordered access just made.
+const EXPOSURE_FLUSH: Global = Global { sync: [SYNC_ALL, SYNC_COMPUTE_SHADING], access: [ACCESS_COMMON, ACCESS_COMMON] };
+
+/// `CLANCY_INTEL_EXPOSURE_WAIT`: `1` on any card, `0` never, unset on an Intel card only.
+fn exposure_waits_on() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| match std::env::var("CLANCY_INTEL_EXPOSURE_WAIT").as_deref().map(str::trim) {
+        Ok("0") => false,
+        Ok("1") => true,
+        _ => clancy_shader::emit::host_is_intel_now(),
+    })
+}
+
+/// Ahead of a dispatch of the compute program `hash` on `list` (Intel Arc): [`EXPOSURE_FLUSH`]
+/// before the two exposure programs, then [`EXPOSURE_WAIT`] before the histograms' sums;
+/// nothing for any other program or on any other card. On an Arc the clear and the sums
+/// could overlap: the exposure ran away and everything but the HUD turned white, usually
+/// from a scene cut on. About two barriers a frame. Ported from larpcity/larp
+/// `cbbd4f1967` (found by emil-011) and `8c870864e4` (MaxiMaster3557's cnf-larp-arc-b580
+/// `0b2cc70e`), GPL-3.0-or-later.
+pub(crate) fn exposure_wait(list: &HostList, hash: &str) {
+    let sums = hash.eq_ignore_ascii_case(EXPOSURE_SUMS);
+    if !(sums || hash.eq_ignore_ascii_case(EXPOSURE_METERS)) || !exposure_waits_on() {
+        return;
+    }
+    let globals: &[Global] = if sums { &[EXPOSURE_FLUSH, EXPOSURE_WAIT] } else { &[EXPOSURE_FLUSH] };
+    list.noted_barrier();
+    #[cfg(feature = "diagnostics")]
+    {
+        list.note_op(|| format!("wait (ours, before an exposure dispatch): {} global barrier(s)", globals.len()));
+        other_barrier(list);
+    }
+    record(&list.list7, globals, &[]);
+}
+
 /// One `Barrier` call of the global barriers `globals` and the texture
 /// barriers `textures` (not both empty), a group of each kind there is.
 fn record(list7: &ID3D12GraphicsCommandList7, globals: &[Global], textures: &[Texture]) {
